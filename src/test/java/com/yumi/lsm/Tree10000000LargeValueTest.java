@@ -2,15 +2,21 @@ package com.yumi.lsm;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
-import java.io.File;
+import java.nio.file.Path;
 import java.util.Random;
 
-import static com.yumi.lsm.TreeTestHelper.cleanFolder;
+import static java.nio.charset.StandardCharsets.UTF_8;
 
 public class Tree10000000LargeValueTest {
+    private static final int RECORD_COUNT = 10_000_000;
+
+    @TempDir
+    Path directory;
+
     @Test
-    public void testAdd() {
+    public void writesTenMillionRecordsAndReadsTheirValuesAfterReopen() {
         String ww = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
                 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
                 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
@@ -24,37 +30,32 @@ public class Tree10000000LargeValueTest {
                 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" +
                 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-        String workDir = "/tmp/yumi";
-        File file = new File(workDir);
-        cleanFolder(file);
-        file.delete();
-
-        Tree tree = new Tree(Config.newConfig(workDir));
-        for (int i = 0; i < 10000000; i++) {
-            tree.put(("testKey" + i).getBytes(), (i + ww).getBytes());
-            if (i % 1000 == 0) {
-                System.out.println("testKey" + i);
+        String workDir = directory.toString();
+        Tree writer = new Tree(Config.newConfig(workDir));
+        try {
+            for (int i = 0; i < RECORD_COUNT; i++) {
+                writer.put(key(i), (i + ww).getBytes(UTF_8));
+                if ((i + 1) % 100_000 == 0) {
+                    System.out.println("Written " + (i + 1) + " records");
+                }
             }
+        } finally {
+            writer.close();
         }
-        tree.close();
+
+        Tree reader = new Tree(Config.newConfig(workDir));
+        try {
+            Random random = new Random(0);
+            for (int sample = 0; sample < 1_000; sample++) {
+                int i = random.nextInt(RECORD_COUNT);
+                Assertions.assertArrayEquals((i + ww).getBytes(UTF_8), reader.get(key(i)), "record " + i);
+            }
+        } finally {
+            reader.close();
+        }
     }
 
-    @Test
-    public void testRead() {
-        String workDir = "/tmp/yumi";
-        Tree tree = new Tree(Config.newConfig(workDir));
-        int i = 0;
-        for (; i < 1000; i++) {
-            String key ="testKey" + new Random().nextInt(10000000);
-            byte[] value = tree.get(key.getBytes());
-            if (null != value) {
-                System.out.println(new String(value));
-            } else {
-                System.out.println(key);
-                break;
-            }
-        }
-        tree.close();
-        Assertions.assertEquals(1000, i);
+    private byte[] key(int i) {
+        return ("testKey" + i).getBytes(UTF_8);
     }
 }

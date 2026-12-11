@@ -48,6 +48,14 @@ public class WalWriter {
         }
     }
 
+    public boolean canFitEmpty(byte[] key, byte[] value) {
+        return recordSize(key, value) + END_MARK_BYTES <= this.maxSize;
+    }
+
+    private long recordSize(byte[] key, byte[] value) {
+        return 2L * Integer.BYTES + key.length + value.length;
+    }
+
     /**
      *
      * @param key 要写入的key
@@ -55,10 +63,7 @@ public class WalWriter {
      * @return 是否写入成功 如果文件放不下这返回false
      */
     public boolean write(byte[] key, byte[] value) {
-        int willWriteBytes = 4 //用一个int记录key的长度 4字节
-                + 4 //用一个int记录value的长度 4字节
-                + key.length //存放key内容 所占用的字节数
-                + value.length; //存放value内容 所占用的字节数
+        long willWriteBytes = recordSize(key, value);
         if (this.curPosition + willWriteBytes + END_MARK_BYTES > this.maxSize) {
             this.writer.putInt(END_MARK);
             return false;
@@ -69,7 +74,7 @@ public class WalWriter {
         writer.put(value);
         //每次都刷，不会丢数据，但是性能受影响
         writer.force();
-        this.curPosition += willWriteBytes;
+        this.curPosition += (int) willWriteBytes;
         return true;
     }
 

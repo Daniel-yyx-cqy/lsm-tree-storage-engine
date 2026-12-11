@@ -68,14 +68,25 @@ public abstract class Block {
     }
 
     public int flushTo(FileChannel fileChannel) {
+        int written = writeTo(fileChannel);
+        try {
+            fileChannel.force(false);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+        return written;
+    }
+
+    int writeTo(FileChannel fileChannel) {
         int size = this.size();
         try {
             for (ByteBuffer byteBuffer : this.record) {
                 byteBuffer.flip();
-                fileChannel.write(byteBuffer);
+                while (byteBuffer.hasRemaining()) {
+                    fileChannel.write(byteBuffer);
+                }
                 this.config.getBlockBufferPool().returnBuffer(byteBuffer);
             }
-            fileChannel.force(false);
         } catch (IOException ex) {
             throw new RuntimeException(ex);
         } finally {

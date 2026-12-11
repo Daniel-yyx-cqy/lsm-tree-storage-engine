@@ -120,19 +120,22 @@ public class SstWriter {
             int dataPosition = (int) fileChannel.position();
             //数据的结尾，是filter的开始
             byteBuffer.putInt(dataPosition);
-            this.filterBlock.flushTo(fileChannel);
+            this.filterBlock.writeTo(fileChannel);
             int filterPosition = (int) fileChannel.position();
             //filter占用的字节数
             byteBuffer.putInt(filterPosition - dataPosition);
-            this.indexBlock.flushTo(fileChannel);
+            this.indexBlock.writeTo(fileChannel);
             int indexPosition = (int) fileChannel.position();
             //filter的结尾，是index的开始
             byteBuffer.putInt(filterPosition);
             byteBuffer.putInt(indexPosition - filterPosition);
             byteBuffer.flip();
 
-            channel.write(byteBuffer);
-            channel.force(false);
+            while (byteBuffer.hasRemaining()) {
+                channel.write(byteBuffer);
+            }
+            // Publish an SST only after all its blocks and footer are durable.
+            channel.force(true);
 
         } catch (Exception e) {
             throw new RuntimeException(e);
@@ -168,7 +171,7 @@ public class SstWriter {
             return false;
         }
         this.preBlockOffset = (int) this.channel.position();
-        this.preBlockSize = this.dataBlock.flushTo(this.channel);
+        this.preBlockSize = this.dataBlock.writeTo(this.channel);
 
         BitsArray bitsArray = filter.hash();
         this.blockToFilter.put(this.preBlockOffset, bitsArray);

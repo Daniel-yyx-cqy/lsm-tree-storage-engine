@@ -16,22 +16,26 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.PriorityQueue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 public class Tree {
+    private static final int MAX_PENDING_FLUSHES = 500;
     private final ExecutorService poolService = Executors.newSingleThreadExecutor();
     private Config config;
     private final ReentrantReadWriteLock dataLock = new ReentrantReadWriteLock();
+    private final Condition flushCompleted = dataLock.writeLock().newCondition();
+    private Exception backgroundFailure;
     private int memTableIndex = 0;
     private WalWriter walWriter;
     private MemTable memTable;
@@ -39,7 +43,7 @@ public class Tree {
     private List<List<Node>> nodes;
     private ReentrantReadWriteLock[] levelLocks;
 
-    private SpscArrayQueue<MemTableCompactItem> memCompactQueue = new SpscArrayQueue<>(500);
+    private final ConcurrentLinkedQueue<MemTableCompactItem> memCompactQueue = new ConcurrentLinkedQueue<>();
     private SpscArrayQueue<Integer> levelCompactQueue = new SpscArrayQueue<>(200);
     private AtomicBoolean stop = new AtomicBoolean(false);
     private AtomicInteger[] levelToSeq;
@@ -116,13 +120,7 @@ public class Tree {
     private void addToReadonlyAndFireCompact(String file, MemTable memTable) {
         MemTableCompactItem memTableCompactItem = new MemTableCompactItem(file, memTable);
         this.readOnlyMemTableList.add(memTableCompactItem);
-        while (true) {
-            boolean offer = this.memCompactQueue.offer(memTableCompactItem);
-            if (offer) {
-                break;
-            }
-            Thread.yield();
-        }
+        this.memCompactQueue.add(memTableCompactItem);
     }
 
     private int walFileToMemTableIndex(String name) {
@@ -182,38 +180,46 @@ public class Tree {
 
     public void put(byte[] key, byte[] value) {
         ReentrantReadWriteLock.WriteLock lock = dataLock.writeLock();
-        lock.lock();;
+        lock.lock();
         try {
-            //1.写入wal file
-            boolean notFull = this.walWriter.write(key, value);
-            // --写满了要重建
-            if (!notFull) {
-                refreshMemTable();
-                notFull = this.walWriter.write(key, value);
-                assert notFull;
+            awaitFlushCapacity();
+            if (!this.walWriter.canFitEmpty(key, value)) {
+                throw new IllegalArgumentException("The record exceeds the WAL file capacity");
             }
-            //2.写入mem table中
+            if (!this.walWriter.write(key, value)) {
+                refreshMemTable();
+                if (!this.walWriter.write(key, value)) {
+                    throw new IllegalStateException("A fresh WAL could not fit an accepted record");
+                }
+            }
             this.memTable.put(key, value);
-        } catch (Exception e) {
-            throw new RuntimeException(e);
         } finally {
             lock.unlock();
         }
     }
 
-    private void refreshMemTable() {
-        //热表转冷表
-        MemTableCompactItem oldItem = new MemTableCompactItem(this.walFile(), this.memTable);
-        //放到冷表队列中
-        readOnlyMemTableList.add(oldItem);
-        this.walWriter.close();
-        while (true) {
-            boolean offer = this.memCompactQueue.offer(oldItem);
-            if (offer) {
-                break;
+    private void awaitFlushCapacity() {
+        while (!stop.get() && backgroundFailure == null && readOnlyMemTableList.size() >= MAX_PENDING_FLUSHES) {
+            try {
+                flushCompleted.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted while waiting for a memtable flush", e);
             }
-            Thread.yield();
         }
+        if (stop.get()) {
+            throw new IllegalStateException("The tree is closed");
+        }
+        if (backgroundFailure != null) {
+            throw new IllegalStateException("The background storage task failed", backgroundFailure);
+        }
+    }
+
+    private void refreshMemTable() {
+        String oldWal = this.walFile();
+        MemTable oldMemTable = this.memTable;
+        this.walWriter.close();
+        addToReadonlyAndFireCompact(oldWal, oldMemTable);
         this.memTableIndex++;
         this.newMemTable(this.config.getWalFileSize());
     }
@@ -249,7 +255,15 @@ public class Tree {
                     TimeUnit.MILLISECONDS.sleep(500);
                 }
             } catch (Exception e) {
-                e.printStackTrace();
+                ReentrantReadWriteLock.WriteLock lock = dataLock.writeLock();
+                lock.lock();
+                try {
+                    backgroundFailure = e;
+                    flushCompleted.signalAll();
+                } finally {
+                    lock.unlock();
+                }
+                return;
             }
         }
     }
@@ -263,65 +277,35 @@ public class Tree {
         SstWriter sstWriter = new SstWriter(sstFile(level + 1, seq), config);
         int sstLimit = config.getLevelSstSize(level + 1);
         try {
-            //文件会很大~不能把pickedNodes全部读取进来，要以block为单位进行归并排序
-            int pickedSize = pickedNodes.size();
-            PriorityQueue<Kv> pq = new PriorityQueue<>((kv1, kv2) -> AllUtils.compare(kv1.getKey(), kv2.getKey()));
-
-            Index[][] pickedIndex = new Index[pickedSize][];
-            Map<Kv, Integer> nextCurMap = new HashMap<>();
-            Map<Kv, Integer> indexCurMap = new HashMap<>();
-            for (int i = 0; i < pickedSize; i++) {
-                pickedIndex[i] = pickedNodes.get(i).indices();
-                if (pickedIndex[i].length > 0) {
-                    int prevBlockOffset = pickedIndex[i][0].getBlockOffset();
-                    int prevBlockSize = pickedIndex[i][0].getBlockSize();
-                    Kv[] range = pickedNodes.get(i).getRange(prevBlockOffset, prevBlockSize);
-                    for (int k = 0; k < range.length; k++) {
-                        pq.add(range[k]);
-                        if (k == range.length - 1) {
-                            nextCurMap.put(range[k], 1);
-                            indexCurMap.put(range[k], i);
-                        }
-                    }
+            PriorityQueue<CompactionCursor> queue = new PriorityQueue<>((first, second) -> {
+                int byKey = AllUtils.compare(first.current().getKey(), second.current().getKey());
+                return byKey != 0 ? byKey : Integer.compare(second.priority, first.priority);
+            });
+            // Input order is destination first, then source, with L0 oldest to newest.
+            for (int priority = 0; priority < pickedNodes.size(); priority++) {
+                CompactionCursor cursor = new CompactionCursor(pickedNodes.get(priority), priority);
+                if (cursor.advance()) {
+                    queue.add(cursor);
                 }
             }
-            while (!pq.isEmpty()) {
-                // 倘若新生成的 level + 1 层 sst 文件大小已经超限
+            while (!queue.isEmpty()) {
                 if (sstWriter.size() > sstLimit) {
                     SstWriter.FinishRes finish = sstWriter.finish();
                     sstWriter.close();
                     this.insertNode(level + 1, seq, finish.getSize(), finish.getBlockToFilter(), finish.getIndices());
-                    // 构造一个新的 level + 1 层 sstWriter
                     seq = this.levelToSeq[level + 1].get() + 1;
                     sstWriter = new SstWriter(this.sstFile(level + 1, seq), this.config);
                 }
-                while (!pq.isEmpty()) {
-                    Kv kv = pq.poll();
-                    if (nextCurMap.containsKey(kv)) {
-                        Integer indexCur = indexCurMap.remove(kv);
-                        Integer nextCur = nextCurMap.remove(kv);
-                        if (null == nextCur || null == indexCur) {
-                            throw new IllegalStateException("bug");
-                        }
-                        Index[] curIndexArr = pickedIndex[indexCur];
-                        Node curNode = pickedNodes.get(indexCur);
-                        if (nextCur < curIndexArr.length) {
-                            Index curIndex = curIndexArr[nextCur];
-                            Kv[] range = curNode.getRange(curIndex.getBlockOffset(), curIndex.getBlockSize());
-                            for (int k = 0; k < range.length; k++) {
-                                pq.add(range[k]);
-                                if (k == range.length - 1) {
-                                    nextCurMap.put(range[k], nextCur + 1);
-                                    indexCurMap.put(range[k], indexCur);
-                                }
-                            }
-                        }
+
+                Kv newest = queue.element().current();
+                do {
+                    CompactionCursor cursor = queue.remove();
+                    if (cursor.advance()) {
+                        queue.add(cursor);
                     }
-                    if (pq.isEmpty() || AllUtils.compare(pq.peek().getKey(), kv.getKey()) != 0) {
-                        sstWriter.append(kv.getKey(), kv.getValue());
-                        break;
-                    }
-                }
+                } while (!queue.isEmpty()
+                        && AllUtils.compare(queue.element().current().getKey(), newest.getKey()) == 0);
+                sstWriter.append(newest.getKey(), newest.getValue());
             }
             SstWriter.FinishRes finish = sstWriter.finish();
             this.insertNode(level + 1, seq, finish.getSize(), finish.getBlockToFilter(), finish.getIndices());
@@ -332,6 +316,38 @@ public class Tree {
         }
         removeNodes(level, pickedNodes);
         tryCompactSst(level + 1);
+    }
+
+    private static final class CompactionCursor {
+        private final Node node;
+        private final Index[] indices;
+        private final int priority;
+        private Kv[] entries = new Kv[0];
+        private int blockIndex;
+        private int entryIndex = -1;
+
+        private CompactionCursor(Node node, int priority) {
+            this.node = node;
+            this.indices = node.indices();
+            this.priority = priority;
+        }
+
+        private Kv current() {
+            return entries[entryIndex];
+        }
+
+        private boolean advance() {
+            entryIndex++;
+            while (entryIndex >= entries.length) {
+                if (blockIndex >= indices.length) {
+                    return false;
+                }
+                Index next = indices[blockIndex++];
+                entries = node.getRange(next.getBlockOffset(), next.getBlockSize());
+                entryIndex = 0;
+            }
+            return true;
+        }
     }
 
     private void removeNodes(int level, List<Node> pickedNodes) {
@@ -396,19 +412,9 @@ public class Tree {
         ReentrantReadWriteLock.WriteLock writeLock = this.dataLock.writeLock();
         writeLock.lock();
         try {
-            List<MemTableCompactItem> rms = this.readOnlyMemTableList;
-            int rmsSize = rms.size();
-            for (int i = 0; i < rmsSize; i++) {
-                if (rms.get(i).getMemTable() != item.getMemTable()) {
-                    new File(rms.get(i).getWalFile()).delete();
-                    continue;
-                }
-                this.readOnlyMemTableList = new ArrayList<>(rms.subList(i + 1, rmsSize));
-                new File(rms.get(i).getWalFile()).delete();
-                break;
-            }
-        } catch (Exception e) {
-            throw new RuntimeException(e);
+            readOnlyMemTableList.remove(item);
+            new File(item.getWalFile()).delete();
+            flushCompleted.signalAll();
         } finally {
             writeLock.unlock();
         }
@@ -604,6 +610,14 @@ public class Tree {
 
     public void close() {
         if (stop.compareAndSet(false, true)) {
+            ReentrantReadWriteLock.WriteLock lock = dataLock.writeLock();
+            lock.lock();
+            try {
+                flushCompleted.signalAll();
+                walWriter.close();
+            } finally {
+                lock.unlock();
+            }
             ExecutorService poolToShutdown = this.poolService;
             poolToShutdown.shutdown();
             boolean shutdown = false;

@@ -4,21 +4,26 @@ import com.yumi.lsm.memtable.MemTable;
 import com.yumi.lsm.util.Kv;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
 
 import static com.yumi.lsm.wal.WalConstants.END_MARK;
 
 public class WalReaderTest {
+    @TempDir
+    Path directory;
+
 
     @Test
     public void testLoadSuccess() {
-        String fileName = "/tmp/test.wal";
+        String fileName = directory.resolve("test.wal").toString();
         File file = new File(fileName);
         file.deleteOnExit();
         byte[] key = new byte[] {1};
