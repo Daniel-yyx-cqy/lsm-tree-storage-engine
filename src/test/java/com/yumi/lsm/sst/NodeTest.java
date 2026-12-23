@@ -4,20 +4,22 @@ import com.yumi.lsm.Config;
 import com.yumi.lsm.util.AllUtils;
 import com.yumi.lsm.util.Kv;
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
+import java.nio.file.Path;
 import java.util.Optional;
 
 public class NodeTest {
-    static String fileName = "yumi.sst";
-    static Config config;
-    static SstWriter.FinishRes res;
+    private final String fileName = "yumi.sst";
+    private Config config;
+    private SstWriter.FinishRes res;
 
-    @BeforeAll
-    public static void init() throws Exception{
-        config = Config.newConfig("/tmp/yumi", c -> {
+    @BeforeEach
+    public void init(@TempDir Path dir) throws Exception {
+        config = Config.newConfig(dir.toString(), c -> {
             c.setSstDataBlockSize(29);
         });
         SstWriter sstWriter = new SstWriter(fileName, config);
@@ -34,6 +36,7 @@ public class NodeTest {
         byte[] value4 = new byte[] {3,4};
         sstWriter.append(key4,value4);
         res = sstWriter.finish();
+        sstWriter.close();
     }
 
 

@@ -6,18 +6,19 @@ import com.yumi.lsm.filter.bloom.BloomFilter;
 import com.yumi.lsm.util.AllUtils;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
-import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Map;
 
 public class SstWriterTest {
 
 
     @Test
-    public void testWriteSuccess() throws IOException {
-        Config config = Config.newConfig("/tmp/yumi", c -> {
+    public void testWriteSuccess(@TempDir Path dir) throws IOException {
+        Config config = Config.newConfig(dir.toString(), c -> {
             c.setSstDataBlockSize(29);
         });
         SstWriter sstWriter = new SstWriter("yumi.sst", config);
@@ -93,10 +94,7 @@ public class SstWriterTest {
 
         sstWriter.close();
 
-        File file = new File("/tmp/yumi/yumi.sst");
-        file.deleteOnExit();
-
-        byte[] bytes = Files.readAllBytes(file.toPath());
+        byte[] bytes = Files.readAllBytes(dir.resolve("yumi.sst"));
         Assertions.assertEquals(0, AllUtils.compare(expectedBytes, bytes));
 
 

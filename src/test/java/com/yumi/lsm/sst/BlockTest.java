@@ -5,11 +5,13 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.nio.file.Path;
 
 public class BlockTest {
     static Config config;
@@ -19,11 +21,11 @@ public class BlockTest {
     static byte[] val2 = new byte[] {1, 2};
 
     @BeforeAll
-    public static void init() {
+    public static void init(@TempDir Path dir) {
         //block size
         // 内容 -> 0 1 1 byte[]{1} byte[]{1}  1 1 2 byte[]{2} byte[]{1,2}
         // 长度 -> 4 4 4 1         1          4 4 4 1         2  = 29
-        config = Config.newConfig("/tmp", (c) -> {
+        config = Config.newConfig(dir.toString(), (c) -> {
             c.setBlockBufferPoolSize(4);
             c.setSstDataBlockSize(29);
         });
@@ -69,8 +71,7 @@ public class BlockTest {
         Assertions.assertEquals(2, block.getRecord().size());
         int finalSize = block.size();
 
-        File file = new File( "/tmp/ff.txt");
-        file.deleteOnExit();
+        File file = new File(config.getDir(), "ff.txt");
         try {
             RandomAccessFile rw = new RandomAccessFile(file, "rw");
             int res = block.flushTo(rw.getChannel());

@@ -2,20 +2,14 @@ package com.yumi.lsm;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
-import java.io.File;
-
-import static com.yumi.lsm.TreeTestHelper.cleanFolder;
+import java.nio.file.Path;
 
 public class TreeBaseTest {
     @Test
-    public void testBaseUseCases() {
-        String workDir = "/tmp/yumi";
-        File file = new File(workDir);
-        cleanFolder(file);
-        file.delete();
-
-        Config config = Config.newConfig(workDir);
+    public void testBaseUseCases(@TempDir Path dir) {
+        Config config = Config.newConfig(dir.toString());
         Tree tree = new Tree(config);
         byte[] bytes = tree.get("yumi1".getBytes());
         Assertions.assertNull(bytes);

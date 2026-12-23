@@ -7,16 +7,17 @@ import com.yumi.lsm.util.AllUtils;
 import com.yumi.lsm.util.Kv;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
-import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Map;
 
 public class SstReaderTest {
 
     @Test
-    public void testRead() {
+    public void testRead(@TempDir Path dir) {
         //文件设计
 
         // --- block 29
@@ -54,14 +55,13 @@ public class SstReaderTest {
                 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 8, 3, 4, 0, 0, 0, 29, 0, 0, 0, 29,
                 /*footer*/           0, 0, 0, 58, 0, 0, 1, 109, 0, 0, 1, -89, 0, 0, 0, 44 };
         String fileName = "yumi.sst";
-        Config config = Config.newConfig("/tmp/yumi", c -> {
+        Config config = Config.newConfig(dir.toString(), c -> {
             c.setSstDataBlockSize(29);
         });
 
-        File file = new File("/tmp/yumi/" + fileName);
-        file.deleteOnExit();
+        Path file = dir.resolve(fileName);
         try {
-            Files.write(file.toPath(), expectedBytes);
+            Files.write(file, expectedBytes);
             SstReader sstReader = new SstReader(fileName, config);
             sstReader.readFooter();
             //footer信息和文件大小

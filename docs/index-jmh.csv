@@ -1,0 +1,16 @@
+"Benchmark","Mode","Threads","Samples","Score","Score Error (99.9%)","Unit","Param: shape"
+"com.yumi.lsm.sst.BlockIndexBenchmark.adaptive","avgt",1,10,7.536722,0.061988,"ns/op",small83
+"com.yumi.lsm.sst.BlockIndexBenchmark.adaptive","avgt",1,10,9.722835,1.429649,"ns/op",uniform
+"com.yumi.lsm.sst.BlockIndexBenchmark.adaptive","avgt",1,10,33.801886,0.296852,"ns/op",longPrefix
+"com.yumi.lsm.sst.BlockIndexBenchmark.adaptive","avgt",1,10,31.472236,0.563531,"ns/op",skewed
+"com.yumi.lsm.sst.BlockIndexBenchmark.adaptive","avgt",1,10,30.819504,1.186537,"ns/op",variable
+"com.yumi.lsm.sst.BlockIndexBenchmark.binary","avgt",1,10,18.277948,0.277617,"ns/op",small83
+"com.yumi.lsm.sst.BlockIndexBenchmark.binary","avgt",1,10,26.873052,0.946038,"ns/op",uniform
+"com.yumi.lsm.sst.BlockIndexBenchmark.binary","avgt",1,10,172.064370,4.057767,"ns/op",longPrefix
+"com.yumi.lsm.sst.BlockIndexBenchmark.binary","avgt",1,10,32.598923,3.042271,"ns/op",skewed
+"com.yumi.lsm.sst.BlockIndexBenchmark.binary","avgt",1,10,30.320679,0.906956,"ns/op",variable
+"com.yumi.lsm.sst.BlockIndexBenchmark.quarter","avgt",1,10,25.447777,0.187102,"ns/op",small83
+"com.yumi.lsm.sst.BlockIndexBenchmark.quarter","avgt",1,10,39.138996,6.964705,"ns/op",uniform
+"com.yumi.lsm.sst.BlockIndexBenchmark.quarter","avgt",1,10,197.388815,19.938377,"ns/op",longPrefix
+"com.yumi.lsm.sst.BlockIndexBenchmark.quarter","avgt",1,10,40.932551,1.186170,"ns/op",skewed
+"com.yumi.lsm.sst.BlockIndexBenchmark.quarter","avgt",1,10,40.182482,0.717175,"ns/op",variable

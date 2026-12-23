@@ -6,8 +6,8 @@ import com.yumi.lsm.util.AllUtils;
 import com.yumi.lsm.util.Kv;
 
 import java.io.File;
-import java.util.Arrays;
 import java.util.Map;
+import java.util.NavigableMap;
 import java.util.Optional;
 
 public class Node {
@@ -16,7 +16,8 @@ public class Node {
     //大小，单位byte
     private int size;
     private Map<Integer, BitsArray> blockToFilter;
-    private Index[] indices;
+    private final Index[] indices;
+    private final BlockIndex blockIndex;
     private byte[] startKey;
     private byte[] endKey;
 
@@ -29,6 +30,7 @@ public class Node {
         this.sstReader = sstReader;
         this.blockToFilter = blockToFilter;
         this.indices = indices;
+        this.blockIndex = new BlockIndex(indices);
         this.size = size;
 
         this.startKey = this.sstReader.readData(indices[0].getBlockOffset(), indices()[0].getBlockSize())[0]
@@ -36,21 +38,54 @@ public class Node {
         this.endKey = this.indices[this.indices.length - 1].getLastKey();
     }
 
-
+    private Index candidateBlock(byte[] key) {
+        int pos = blockIndex.lowerBound(key);
+        if (pos == indices.length) {
+            return null;
+        }
+        Index index = indices[pos];
+        BitsArray bitsArray = blockToFilter.get(index.getBlockOffset());
+        assert bitsArray != null;
+        return config.getFilter().exist(key, bitsArray) ? index : null;
+    }
 
     public Optional<byte[]> get(byte[] key) {
-        Optional<Index> indexOptional = binarySearchIndex(key, 0, this.indices.length - 1);
-        if (!indexOptional.isPresent()) {
+        Index index = candidateBlock(key);
+        if (index == null) {
             return Optional.empty();
         }
-        Index index = indexOptional.get();
-        BitsArray bitsArray = this.blockToFilter.get(index.getBlockOffset());
-        assert bitsArray != null;
-        if (!this.config.getFilter().exist(key, bitsArray)) {
-            return Optional.empty();
-        }
-        Kv[] kvs = this.sstReader.readData(index.getBlockOffset(), index.getBlockSize());
+        Kv[] kvs = sstReader.readData(index.getBlockOffset(), index.getBlockSize());
         return binarySearchKv(kvs, 0, kvs.length - 1, key);
+    }
+
+    /**
+     * Fill only still-missing entries in a request ordered by AllUtils.compare.
+     * Ordered keys make each block's matches contiguous, so one decoded block suffices.
+     * Returns the number of newly resolved keys.
+     */
+    public int fillMissing(NavigableMap<byte[], byte[]> values) {
+        int found = 0;
+        Index current = null;
+        Kv[] records = null;
+        for (Map.Entry<byte[], byte[]> entry : values.subMap(startKey, true, endKey, true).entrySet()) {
+            if (entry.getValue() != null) {
+                continue;
+            }
+            Index candidate = candidateBlock(entry.getKey());
+            if (candidate == null) {
+                continue;
+            }
+            if (current != candidate) {
+                current = candidate;
+                records = sstReader.readData(current.getBlockOffset(), current.getBlockSize());
+            }
+            Optional<byte[]> value = binarySearchKv(records, 0, records.length - 1, entry.getKey());
+            if (value.isPresent()) {
+                entry.setValue(value.get());
+                found++;
+            }
+        }
+        return found;
     }
 
     private Optional<byte[]> binarySearchKv(Kv[] kvs, int l, int h, byte[] targetKey) {
@@ -67,23 +102,6 @@ public class Node {
             return binarySearchKv(kvs, l, mid -1 , targetKey);
         }
     }
-
-    private Optional<Index> binarySearchIndex(byte[] key, int l, int h) {
-        if (l == h) {
-            if (AllUtils.compare(indices[l].getLastKey(), key) >= 0) {
-                return Optional.of(indices[l]);
-            }
-            return Optional.empty();
-        }
-
-        int mid = l + ((h - l) >> 2);
-        if (AllUtils.compare(indices[mid].getLastKey(), key) < 0) {
-            return binarySearchIndex(key, mid + 1, h);
-        } else {
-            return binarySearchIndex(key, l, mid);
-        }
-    }
-
 
     public Kv[] getRange(int offset, int size) {
         return this.sstReader.readData(offset, size);

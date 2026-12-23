@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Random;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -46,9 +48,20 @@ public class Tree10000000LargeValueTest {
         Tree reader = new Tree(Config.newConfig(workDir));
         try {
             Random random = new Random(0);
+            List<byte[]> keys = new ArrayList<>();
+            List<byte[]> expected = new ArrayList<>();
             for (int sample = 0; sample < 1_000; sample++) {
                 int i = random.nextInt(RECORD_COUNT);
-                Assertions.assertArrayEquals((i + ww).getBytes(UTF_8), reader.get(key(i)), "record " + i);
+                byte[] key = key(i);
+                byte[] value = (i + ww).getBytes(UTF_8);
+                Assertions.assertArrayEquals(value, reader.get(key), "record " + i);
+                keys.add(key);
+                expected.add(value);
+            }
+            List<byte[]> batch = reader.multiGet(keys);
+            Assertions.assertEquals(keys.size(), batch.size());
+            for (int sample = 0; sample < keys.size(); sample++) {
+                Assertions.assertArrayEquals(expected.get(sample), batch.get(sample), "batch position " + sample);
             }
         } finally {
             reader.close();

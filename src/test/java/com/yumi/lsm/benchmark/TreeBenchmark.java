@@ -16,7 +16,9 @@ import org.openjdk.jmh.runner.RunnerException;
 import org.openjdk.jmh.runner.options.Options;
 import org.openjdk.jmh.runner.options.OptionsBuilder;
 
-import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
@@ -25,17 +27,21 @@ import static com.yumi.lsm.TreeTestHelper.cleanFolder;
 @State(Scope.Benchmark)
 public class TreeBenchmark {
 
-    private  Tree tree;
+    private Tree tree;
+    private Path workDir;
     static final String keyPrefix = "preFix";
 
     @Setup
-    public void setup() {
-        tree = new Tree(Config.newConfig("/tmp/yumi"));
+    public void setup() throws IOException {
+        workDir = Files.createTempDirectory("lsm-benchmark-");
+        tree = new Tree(Config.newConfig(workDir.toString()));
     }
 
     @TearDown
-    public void tearDown() {
+    public void tearDown() throws IOException {
         tree.close();
+        cleanFolder(workDir.toFile());
+        Files.delete(workDir);
     }
 
     @Benchmark
@@ -50,12 +56,6 @@ public class TreeBenchmark {
     }
 
     public static void main(String[] args) throws RunnerException {
-        String workDir = "/tmp/yumi";
-        File file = new File(workDir);
-        cleanFolder(file);
-        file.delete();
-
-
         Options opt = new OptionsBuilder()
                 .include(TreeBenchmark.class.getSimpleName())
                 .forks(1)

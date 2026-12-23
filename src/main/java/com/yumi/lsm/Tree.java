@@ -18,8 +18,11 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.PriorityQueue;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -511,23 +514,83 @@ public class Tree {
     }
 
 
+    // Caller holds dataLock.readLock() during both active and frozen memtable reads.
+    private byte[] getFromMemory(byte[] key) {
+        Optional<byte[]> value = memTable.get(key);
+        for (int i = readOnlyMemTableList.size() - 1; !value.isPresent() && i >= 0; i--) {
+            value = readOnlyMemTableList.get(i).getMemTable().get(key);
+        }
+        return value.orElse(null);
+    }
+
+    /**
+     * Returns a separate value copy per input position, or null where get would miss.
+     * As with get, locks protect each level separately, not an atomic snapshot of the batch.
+     */
+    public List<byte[]> multiGet(List<byte[]> keys) {
+        NavigableMap<byte[], byte[]> values = new TreeMap<>(AllUtils::compare);
+        for (byte[] key : keys) {
+            values.put(Objects.requireNonNull(key, "key"), null);
+        }
+
+        int missing = values.size();
+        dataLock.readLock().lock();
+        try {
+            for (Map.Entry<byte[], byte[]> entry : values.entrySet()) {
+                byte[] value = getFromMemory(entry.getKey());
+                if (value != null) {
+                    entry.setValue(value);
+                    missing--;
+                }
+            }
+        } finally {
+            dataLock.readLock().unlock();
+        }
+
+        for (int level = 0; missing > 0 && level < nodes.size(); level++) {
+            ReentrantReadWriteLock.ReadLock lock = levelLocks[level].readLock();
+            lock.lock();
+            try {
+                List<Node> tables = nodes.get(level);
+                if (level == 0) {
+                    // L0 tables overlap. Newer files must get the first chance at each key.
+                    for (int i = tables.size() - 1; missing > 0 && i >= 0; i--) {
+                        missing -= tables.get(i).fillMissing(values);
+                    }
+                } else {
+                    // Higher levels have disjoint ranges. Route once per touched table,
+                    // including when keys inside that table's range are absent.
+                    Node previous = null;
+                    for (Map.Entry<byte[], byte[]> entry : values.entrySet()) {
+                        byte[] key = entry.getKey();
+                        if (entry.getValue() != null || (previous != null && AllUtils.compare(key, previous.end()) <= 0)) {
+                            continue;
+                        }
+                        previous = levelBinarySearch(level, key, 0, tables.size() - 1).orElse(null);
+                        if (previous != null) {
+                            missing -= previous.fillMissing(values);
+                        }
+                    }
+                }
+            } finally {
+                lock.unlock();
+            }
+        }
+        List<byte[]> answers = new ArrayList<>(keys.size());
+        for (byte[] key : keys) {
+            byte[] value = values.get(key);
+            answers.add(value == null ? null : value.clone());
+        }
+        return answers;
+    }
+
     public byte[] get(byte[] key) {
         ReentrantReadWriteLock.ReadLock lock = this.dataLock.readLock();
         lock.lock();
         try {
-            //mem table找
-            Optional<byte[]> valOpt = this.memTable.get(key);
-            if (valOpt.isPresent()) {
-                return valOpt.get();
-            }
-            //从新到旧冷表找
-            int oldLen = this.readOnlyMemTableList.size();
-            for (int i = oldLen - 1; i >= 0; i--) {
-                MemTableCompactItem memTableCompactItem = this.readOnlyMemTableList.get(i);
-                Optional<byte[]> oldOpt = memTableCompactItem.getMemTable().get(key);
-                if (oldOpt.isPresent()) {
-                    return oldOpt.get();
-                }
+            byte[] value = getFromMemory(key);
+            if (value != null) {
+                return value;
             }
         } catch (Exception e) {
             throw new RuntimeException(e);
